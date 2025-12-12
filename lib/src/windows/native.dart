@@ -5,12 +5,14 @@ import 'package:ffi/ffi.dart';
 import 'package:platform_image_converter/src/image_converter_platform_interface.dart';
 import 'package:platform_image_converter/src/output_format.dart';
 import 'package:platform_image_converter/src/output_resize.dart';
+import 'package:platform_image_converter/src/windows/wic_bindings.dart';
 import 'package:win32/win32.dart';
 
 /// Windows image converter using WIC (Windows Imaging Component).
 ///
 /// Implements image conversion for Windows platforms using
-/// the native WIC framework through FFI bindings provided by the `win32` package.
+/// the native WIC framework through FFI bindings provided by the `win32` package
+/// and local WIC bindings.
 final class ImageConverterWindows implements ImageConverterPlatform {
   const ImageConverterWindows();
 
@@ -62,11 +64,16 @@ final class ImageConverterWindows implements ImageConverterPlatform {
 
         // 2. Create Imaging Factory
         final pFactory = calloc<COMObject>();
+        final clsid = arena<GUID>();
+        clsid.ref.setGUID(CLSID_WICImagingFactory);
+        final iid = arena<GUID>();
+        iid.ref.setGUID(IID_IWICImagingFactory);
+
         result = CoCreateInstance(
-          CLSID_WICImagingFactory,
+          clsid,
           nullptr,
           CLSCTX_INPROC_SERVER,
-          IID_IWICImagingFactory,
+          iid,
           pFactory.cast(),
         );
         if (FAILED(result)) throw WindowsException(result);
@@ -75,7 +82,7 @@ final class ImageConverterWindows implements ImageConverterPlatform {
         // 3. Create Decoder
         final pDecoder = calloc<COMObject>();
         result = factory.CreateDecoderFromStream(
-          inputStream.ptr.cast<IStream>(),
+          inputStream.ptr.cast<COMObject>(),
           nullptr,
           WICDecodeOptions.WICDecodeMetadataCacheOnDemand,
           pDecoder.cast(),
@@ -167,20 +174,22 @@ final class ImageConverterWindows implements ImageConverterPlatform {
         // 6. Setup Encoder
         // Create output stream
         final pOutputStream = calloc<COMObject>();
-        result = CreateStreamOnHGlobal(0, TRUE, pOutputStream.cast());
+        result = CreateStreamOnHGlobal(nullptr, TRUE, pOutputStream.cast());
         if (FAILED(result)) throw WindowsException(result);
         final outputStream = IStream(pOutputStream);
 
         final pEncoder = calloc<COMObject>();
-        final containerFormat = switch (format) {
+        final containerFormatGuid = arena<GUID>();
+        final formatString = switch (format) {
           OutputFormat.jpeg => GUID_ContainerFormatJpeg,
           OutputFormat.png => GUID_ContainerFormatPng,
           OutputFormat.heic => GUID_ContainerFormatHeic,
           OutputFormat.webp => GUID_ContainerFormatWebp,
         };
+        containerFormatGuid.ref.setGUID(formatString);
 
         result = factory.CreateEncoder(
-          containerFormat,
+          containerFormatGuid,
           nullptr,
           pEncoder.cast(),
         );
@@ -236,47 +245,41 @@ final class ImageConverterWindows implements ImageConverterPlatform {
         if (FAILED(result)) throw WindowsException(result);
 
         // 8. Get output data
-        final phGlobalOutput = arena<HGLOBAL>();
-        result = GetHGlobalFromStream(outputStream.ptr.cast(), phGlobalOutput);
+        // Use IntPtr for HGLOBAL as it is a handle
+        final phGlobalOutput = arena<IntPtr>();
+        result = GetHGlobalFromStream(
+          outputStream.ptr.cast(),
+          phGlobalOutput.cast(),
+        );
         if (FAILED(result)) throw WindowsException(result);
 
         final hGlobalOutput = phGlobalOutput.value;
-        final pOutputData = GlobalLock(hGlobalOutput);
-        if (pOutputData == nullptr)
+        final pOutputData = GlobalLock(Pointer.fromAddress(hGlobalOutput));
+        if (pOutputData == nullptr) {
           throw Exception('Failed to lock output memory');
+        }
 
-        final outputSize = GlobalSize(hGlobalOutput);
+        final outputSize = GlobalSize(Pointer.fromAddress(hGlobalOutput));
         final outputBytes = Uint8List(outputSize);
         final outputPtr = Pointer<Uint8>.fromAddress(pOutputData.address);
         for (var i = 0; i < outputSize; i++) {
           outputBytes[i] = outputPtr[i];
         }
-        GlobalUnlock(hGlobalOutput);
-
-        // Resource cleanup happens via arena/scoping?
-        // win32 objects wrapped in `IWIC...` need Reference Counting release?
-        // the `win32` package wrappers usually do NOT auto-release com objects when they go out of scope unless you use finalizers or manually calling Release.
-        // COMObject struct pointers in arena are freed, but the COM interfaces need `Release`.
-        // We should manually release them.
-        // Or better, wrapping them in a helper that calls Release.
-        // Since we are in a big `try`, let's just make sure we release.
+        GlobalUnlock(Pointer.fromAddress(hGlobalOutput));
 
         // Manual releases:
-        newFrame.Release(); // pNewFrame
-        propertyBag.Release(); // pPropertyBag
-        encoder.Release(); // pEncoder
-        outputStream.Release(); // pOutputStream
-        if (scaler != null) scaler.Release(); // pScaler
-        // frame.Release(); // pFrame - handled by finally block logic if we structure it right, but here linear.
-        frame.Release();
-        decoder.Release();
-        factory.Release();
-        inputStream.Release();
+        newFrame.release(); // pNewFrame
+        propertyBag.release(); // pPropertyBag
+        encoder.release(); // pEncoder
+        outputStream.release(); // pOutputStream
+        if (scaler != null) scaler.release(); // pScaler
+        frame.release();
+        decoder.release();
+        factory.release();
+        inputStream.release();
 
         return outputBytes;
       } finally {
-        // CoUninitialize(); // If we called CoInit, we should CoUninit.
-        // However, standard warning: Do strictly balance.
         CoUninitialize();
       }
     });
