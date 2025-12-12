@@ -9,6 +9,7 @@ import 'package:platform_image_converter/src/image_converter_platform_interface.
 import 'package:platform_image_converter/src/output_format.dart';
 import 'package:platform_image_converter/src/output_resize.dart';
 import 'package:platform_image_converter/src/web/shared.dart';
+import 'package:platform_image_converter/src/windows/shared.dart';
 
 export 'src/output_format.dart';
 export 'src/output_resize.dart';
@@ -97,6 +98,7 @@ ImageConverterPlatform _getPlatformForTarget(TargetPlatform platform) {
   return switch (platform) {
     TargetPlatform.android => const ImageConverterAndroid(),
     TargetPlatform.iOS || TargetPlatform.macOS => const ImageConverterDarwin(),
+    TargetPlatform.windows => const ImageConverterWindows(),
     _ => throw UnsupportedError(
       'Image conversion is not supported on this platform: $platform',
     ),
